@@ -1,4 +1,4 @@
-# Download Butler 0.6.0 — macOS and Ubuntu
+# Download Butler 0.7.0 — macOS and Ubuntu
 
 Download Butler is a Chrome extension plus a small local native helper that gives Chrome a more useful download workflow:
 
@@ -242,3 +242,7 @@ Manual acceptance checks: status shows Linux and 0.5.0; single Save As and cance
 Set **Maximum concurrent downloads** in the existing batch review. The default is 3; enter any positive whole number or 0 for unlimited. The preference is remembered. The limit applies per batch (not across batches or ordinary single downloads). A slot remains occupied until the native helper saves the file. Queue status displays queued, active, saved and failed counts; closing the review tab does not stop transfers. Queue records are persisted and reconciled after browser/worker restart; an ambiguous interrupted launch is marked failed rather than duplicated. Interrupted transfers are not automatically retried. Native tickets retain their existing 24-hour expiry, so very long batches or shutdowns can require a new batch. The existing 250-file selection limit remains. Update both native helper and extension before using recursive batches.
 
 Manual tests: use a slow directory with at least 5 files, verify 3 active by default and a new transfer starts as one finishes; repeat with 1, 7 and 0; close review tab; restart browser; interrupt a transfer; verify final paths and metadata. Automated policy tests: node --test tests/queue-policy.test.mjs (Node 22+).
+
+## Reliable network-share transfers (v0.7.0)
+
+Completed browser downloads are copied as bytes into a uniquely named sibling .part file, verified by SHA-256, and published by a same-directory rename. No filesystem metadata copying is required. The original staging file is retained until a verified transfer receipt is saved. Existing batch destinations are never deliberately overwritten; identical existing data can be adopted, and differing data is reported as a conflict. A single-file Save As can still explicitly approve replacing an existing file. Pending destinations are reserved across batches and native state is protected by a process-owned flock on macOS/Linux rather than a stale directory timeout. Outstanding tickets no longer expire. Transfer failures retain their staging paths and errors; the popup's Retry completed transfers button retries available completed Chrome downloads without starting new downloads. Missing/interrupted browser downloads require separate investigation. A real GVFS SMB desktop test is still required; third-party writers should not change destinations during publication. The concurrency default remains three. Run native tests with python3 -m unittest discover -s native-host/tests and queue tests with node --test tests/*.test.mjs.

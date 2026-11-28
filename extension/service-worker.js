@@ -1,7 +1,7 @@
 import {concurrency,availableSlots} from './queue-policy.js';
 import {parts,isDirectory,isIndex,child} from './directory.js';
 const HOST_NAME = 'com.downloadbutler.host';
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const BATCH_MENU_ID = 'download-butler-selection';
 let promptQueue = Promise.resolve();
 let commitQueue = Promise.resolve();
@@ -200,10 +200,10 @@ async function getBatchReservationForItem(item) {
   // onDeterminingFilename, match the one outstanding reservation for this URL.
   const all = await chrome.storage.local.get(null);
   const urls = new Set([item.finalUrl, item.url].filter(Boolean));
-  for (const [key, value] of Object.entries(all)) {
-    if (!key.startsWith('batchReservation:') || !value?.url) continue;
-    if (urls.has(value.url)) return { key, reservation: value };
-  }
+  const matches = Object.entries(all).filter(([key,value]) =>
+    key.startsWith('batchReservation:') && value?.url && urls.has(value.url));
+  if (matches.length === 1) return {key:matches[0][0], reservation:matches[0][1]};
+  if (matches.length > 1) throw Error('Ambiguous batch reservation; refusing to reuse a staging filename.');
   return null;
 }
 
@@ -286,6 +286,7 @@ async function commitCompletedDownload(downloadId) {
       action: 'commit_download',
       stagingPath: item.filename,
       ticket: entry.ticket,
+      expectedSize: item.fileSize >= 0 ? item.fileSize : item.bytesReceived,
     });
 
     if (!response || response.ok !== true) {
@@ -315,8 +316,10 @@ async function commitCompletedDownload(downloadId) {
       await chrome.downloads.erase({ id: downloadId }).catch(() => {});
     }
   } catch (error) {
-    await recordQueueOutcome(entry,'failed',String(error?.message || error));
-    await setLastError(String(error?.message || error));
+    const transferError = String(error?.message || error);
+    await setPendingEntry(downloadId, {...entry, transferError});
+    await recordQueueOutcome(entry,'failed','Destination transfer: '+transferError);
+    await setLastError('Destination transfer: '+transferError);
   }
 }
 
@@ -341,7 +344,11 @@ async function recoverCompletedPendingDownloads() {
       if (Number.isInteger(id) && !ids.includes(id)) ids.push(id);
     }
 
-    for (const id of ids) await scheduleCommitIfAlreadyComplete(id);
+    if (!(await getSettings()).enabled) return;
+    for (const id of ids) {
+      const entry = await getPendingEntry(id);
+      if (!entry?.transferError) await scheduleCommitIfAlreadyComplete(id);
+    }
   } catch (error) {
     await setLastError(`Could not recover completed downloads: ${String(error?.message || error)}`);
   }
@@ -683,15 +690,14 @@ async function launchQueued(queue, entry) {
   await saveQueue(queue);
 }
 async function pumpQueues() {
+  if (!(await getSettings()).enabled) return;
   const all = await chrome.storage.local.get(null);
   for (const [key,queue] of Object.entries(all)) {
     if (!key.startsWith('downloadQueue:')) continue;
     for (const entry of queue.items) {
-      if (['active','starting'].includes(entry.state)) {
-        const outcome = all['queueOutcome:'+entry.stagingFilename];
-        if (outcome) { entry.state=outcome.state; entry.error=outcome.error || ''; }
-        else await reconcile(queue,entry);
-      }
+      const outcome = all['queueOutcome:'+entry.stagingFilename];
+      if (outcome) { entry.state=outcome.state; entry.error=outcome.error || ''; }
+      else if (['active','starting'].includes(entry.state)) await reconcile(queue,entry);
     }
     await saveQueue(queue);
     const active = queue.items.filter(x=>['starting','active'].includes(x.state)).length;
@@ -716,7 +722,28 @@ chrome.runtime.onStartup.addListener(()=>initializeQueue().catch(console.warn));
 chrome.runtime.onInstalled.addListener(()=>initializeQueue().catch(console.warn));
 initializeQueue().catch(console.warn);
 
+async function retryPendingTransfers() {
+  const all = await chrome.storage.local.get(null);
+  const ids = new Set(Object.keys(all).filter(k=>k.startsWith('pendingDownload:'))
+    .map(k=>Number(k.slice('pendingDownload:'.length))));
+  for (const key of Object.keys(all.pending || {})) ids.add(Number(key));
+  let scheduled = 0;
+  for (const id of ids) {
+    if (!Number.isInteger(id) || commitsScheduled.has(id)) continue;
+    const [item] = await chrome.downloads.search({id});
+    if (item?.state !== 'complete' || item.exists === false || !item.filename) continue;
+    scheduleCommit(id);
+    scheduled++;
+  }
+  return {ok:true,scheduled};
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.action === 'retry_transfers') {
+    retryPendingTransfers().then(sendResponse).catch(error=>sendResponse({ok:false,error:String(error)}));
+    return true;
+  }
+
   if (message?.action === 'native_status') {
     chrome.runtime.sendNativeMessage(HOST_NAME, { action: 'status' })
       .then((response) => sendResponse(response))

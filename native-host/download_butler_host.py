@@ -6,6 +6,7 @@ Native UI supports macOS and Linux. The messaging and file-move layer is shared.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,6 @@ import uuid
 HOST_NAME = "com.downloadbutler.host"
 APP_NAME = "Download Butler"
 VERSION = "0.2.0"
-TICKET_MAX_AGE_SECONDS = 24 * 60 * 60
 MAX_BATCH_ITEMS = 250
 
 
@@ -57,7 +57,7 @@ def load_state() -> dict:
     data.setdefault("siteDirs", {})
     data.setdefault("recentDirs", [])
     data.setdefault("tickets", {})
-    prune_tickets(data)
+    data.setdefault("completedTickets", {})
     return data
 
 
@@ -68,14 +68,17 @@ def save_state(state: dict) -> None:
     os.replace(temp, STATE_FILE)
 
 
-def prune_tickets(state: dict) -> None:
-    now = time.time()
-    tickets = state.get("tickets", {})
-    state["tickets"] = {
-        key: value
-        for key, value in tickets.items()
-        if isinstance(value, dict) and now - float(value.get("created", 0)) < TICKET_MAX_AGE_SECONDS
-    }
+def reserved_names_for(state: dict, folder: Path) -> set[str]:
+    """Reserve pending destinations across batches, including metadata names."""
+    names = set()
+    for info in state.get("tickets", {}).values():
+        raw = info.get("destinationPath")
+        if raw:
+            candidate = Path(raw).expanduser()
+            if candidate.parent.resolve() == folder.resolve():
+                names.add(candidate.name.casefold())
+                names.add((candidate.name + ".download-info.md").casefold())
+    return names
 
 
 def read_message() -> dict | None:
@@ -318,6 +321,9 @@ def handle_choose(message: dict, state: dict) -> dict:
         return {"ok": False, "cancelled": True}
 
     destination = Path(selected).expanduser()
+    if destination.name.casefold() in reserved_names_for(state, destination.parent):
+        raise RuntimeError("destination is reserved by another pending download")
+    allow_overwrite = destination.is_file()
     remember_destination(state, destination, site_key, remember_per_site)
 
     stage_name = staging_filename(download_id, filename)
@@ -328,6 +334,8 @@ def handle_choose(message: dict, state: dict) -> dict:
         download_id=download_id,
         stage_name=stage_name,
     )
+    state["tickets"][ticket]["allowOverwrite"] = allow_overwrite
+    state["tickets"][ticket]["url"] = str(message.get("url") or "")
     save_state(state)
 
     return {
@@ -360,7 +368,7 @@ def handle_prepare_batch(message: dict, state: dict) -> dict:
         raise RuntimeError(f"selected destination is not a directory: {directory}")
     remember_directory(state, directory, site_key, remember_per_site)
 
-    reserved_names: set[str] = set()
+    reserved_names = reserved_names_for(state, directory)
     prepared: list[dict] = []
     for raw in raw_items:
         if not isinstance(raw, dict):
@@ -379,6 +387,7 @@ def handle_prepare_batch(message: dict, state: dict) -> dict:
             stage_name=stage_name,
             batch_id=batch_id,
         )
+        state["tickets"][ticket]["url"] = url
         prepared.append({
             "url": url,
             "targetFilename": destination.name,
@@ -428,30 +437,91 @@ def remove_empty_staging_dirs(staging: Path) -> None:
             pass
 
 
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(8 * 1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def publish_file(staging: Path, destination: Path, allow_overwrite: bool = False) -> dict:
+    """Copy bytes only, verify, and publish by a same-directory rename.
+
+    No copystat, chmod, xattrs, or cross-filesystem rename is required.
+    Keep the staging file until the caller persists the verification receipt.
+    """
+    size = staging.stat().st_size
+    if destination.is_symlink() or destination.is_dir():
+        raise RuntimeError("destination is a directory or symbolic link")
+    if destination.exists() and not allow_overwrite:
+        if destination.stat().st_size == size:
+            digest = file_digest(staging)
+            if file_digest(destination) == digest:
+                return {"size": size, "sha256": digest}
+        raise RuntimeError("destination already exists with different data; staging retained")
+
+    temp = destination.parent / f".download-butler-{uuid.uuid4().hex}.part"
+    digest = hashlib.sha256()
+    try:
+        with staging.open("rb") as source, temp.open("xb") as target:
+            while chunk := source.read(8 * 1024 * 1024):
+                target.write(chunk)
+                digest.update(chunk)
+        expected = digest.hexdigest()
+        if staging.stat().st_size != size or temp.stat().st_size != size or file_digest(temp) != expected:
+            raise RuntimeError("transfer verification failed; staging retained")
+        if destination.is_symlink() or destination.is_dir() or (destination.exists() and not allow_overwrite):
+            raise RuntimeError("destination appeared during transfer; staging retained")
+        # The wrapper holds an OS-owned lock across reservation and publication.
+        # Same-directory rename is supported by normal local and GVFS SMB mounts.
+        os.replace(temp, destination)
+        if destination.stat().st_size != size:
+            raise RuntimeError("published destination size mismatch; staging retained")
+        return {"size": size, "sha256": expected}
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError as exc:
+            log("Could not remove temporary transfer file:", exc)
+
+
 def handle_commit(message: dict, state: dict) -> dict:
     ticket = str(message.get("ticket") or "")
     staging = Path(str(message.get("stagingPath") or "")).expanduser()
     info = state.get("tickets", {}).get(ticket)
     if not info:
-        raise RuntimeError("download authorization ticket is missing or expired")
+        receipt = state.get("completedTickets", {}).get(ticket)
+        if receipt:
+            return {"ok": True, "destinationPath": receipt["destinationPath"], "replayed": True}
+        raise RuntimeError("download authorization ticket is missing")
 
     validate_staging_path(staging, info)
-    if not staging.is_file():
-        raise RuntimeError(f"completed staging file does not exist: {staging}")
-
     destination = Path(str(info["destinationPath"])).expanduser()
     if not destination.parent.is_dir():
         raise RuntimeError(f"destination folder no longer exists: {destination.parent}")
+    if staging.is_symlink():
+        raise RuntimeError("staging file is a symbolic link")
+    if staging.resolve() == destination.resolve():
+        raise RuntimeError("staging and destination are the same file")
 
-    if destination.exists():
-        if destination.is_dir():
-            raise RuntimeError("destination is a directory, not a file")
-        destination.unlink()
+    expected_size = message.get("expectedSize")
+    if staging.is_file():
+        if isinstance(expected_size, int) and expected_size >= 0 and staging.stat().st_size != expected_size:
+            raise RuntimeError("staging file size does not match completed browser download")
+        receipt = publish_file(staging, destination, bool(info.get("allowOverwrite")))
+        info["transferReceipt"] = receipt
+        save_state(state)
+        staging.unlink()
+    else:
+        receipt = info.get("transferReceipt")
+        if not receipt or not destination.is_file() or destination.stat().st_size != receipt["size"] or file_digest(destination) != receipt["sha256"]:
+            raise RuntimeError(f"completed staging file does not exist: {staging}")
 
-    shutil.move(str(staging), str(destination))
     if staging.parent.name.isdigit() and staging.parent.parent.name == ".download-butler":
         remove_empty_staging_dirs(staging)
 
+    state.setdefault("completedTickets", {})[ticket] = {"destinationPath": str(destination), **receipt}
     state.get("tickets", {}).pop(ticket, None)
     save_state(state)
     return {"ok": True, "destinationPath": str(destination)}

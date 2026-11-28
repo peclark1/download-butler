@@ -34,6 +34,18 @@ async function load() {
     $('lastError').textContent = data.lastError;
   }
 
+  $('retryTransfers').addEventListener('click', async () => {
+    $('retryTransfers').disabled = true;
+    try {
+      const result = await chrome.runtime.sendMessage({action:'retry_transfers'});
+      if (!result?.ok) throw Error(result?.error || 'Retry unavailable');
+      $('retryStatus').textContent = result.scheduled + ' completed transfer(s) scheduled; no files redownloaded.';
+    } catch (error) {
+      $('retryStatus').textContent = String(error?.message || error);
+    } finally {
+      $('retryTransfers').disabled = false;
+    }
+  });
   renderHistory(data.history);
   checkHost();
 }

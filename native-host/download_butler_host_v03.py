@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -20,12 +21,12 @@ from urllib.parse import quote
 
 import download_butler_host as core
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 METADATA_VERSION = 2
 METADATA_SUFFIX = ".download-info.md"
 INDEX_FILENAME = "Download Butler Index.md"
 INDEX_LOCK_NAME = ".download-butler-index.lock"
-HOST_STATE_LOCK_NAME = ".download-butler-host.lock"
+HOST_STATE_LOCK_NAME = ".download-butler-host.flock"
 
 
 def clean_text(value: object, limit: int = 4000) -> str:
@@ -210,32 +211,16 @@ def local_link(filename: str) -> str:
 
 
 @contextmanager
-def host_state_lock(timeout: float = 30.0):
-    """Serialize native-host state mutations across sendNativeMessage processes."""
+def host_state_lock():
+    """Kernel-owned lock: never steal an active long-running transfer's lock."""
     core.STATE_DIR.mkdir(parents=True, exist_ok=True)
     lock = core.STATE_DIR / HOST_STATE_LOCK_NAME
-    deadline = time.monotonic() + timeout
-    while True:
+    with lock.open("a") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         try:
-            lock.mkdir()
-            break
-        except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > 120:
-                    lock.rmdir()
-                    continue
-            except OSError:
-                pass
-            if time.monotonic() >= deadline:
-                raise RuntimeError("timed out waiting for Download Butler native-host state")
-            time.sleep(0.03)
-    try:
-        yield
-    finally:
-        try:
-            lock.rmdir()
-        except OSError:
-            pass
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 @contextmanager
@@ -396,7 +381,7 @@ def handle_prepare_batch(message: dict, state: dict) -> dict:
             if folder.is_symlink() or not folder.resolve().is_relative_to(root):
                 raise RuntimeError('Directory path escapes destination')
             folder.mkdir(exist_ok=True)
-        reserved = reserved_by_folder.setdefault(folder, set())
+        reserved = reserved_by_folder.setdefault(folder, core.reserved_names_for(state, folder))
         destination = unique_destination(
             folder,
             core.safe_filename_component(str(raw.get("filename") or "download")),
@@ -414,6 +399,7 @@ def handle_prepare_batch(message: dict, state: dict) -> dict:
         info = state.get("tickets", {}).get(ticket)
         if info is not None:
             info["saveMetadata"] = save_metadata
+            info["url"] = url
         if save_metadata:
             attach_metadata(state, ticket, {
                 "sourcePageTitle": raw.get("sourcePageTitle") or source_title,
@@ -442,7 +428,7 @@ def handle_commit(message: dict, state: dict) -> dict:
     ticket = str(message.get("ticket") or "")
     info = dict(state.get("tickets", {}).get(ticket) or {})
     response = core.handle_commit(message, state)
-    if not response.get("ok"):
+    if not response.get("ok") or response.get("replayed"):
         return response
 
     metadata_error = ""
@@ -484,7 +470,15 @@ def dispatch(message: dict) -> dict:
         if action == "prepare_batch":
             return handle_prepare_batch(message, state)
         if action == "commit_download":
-            return handle_commit(message, state)
+            try:
+                return handle_commit(message, state)
+            except Exception as exc:
+                info = state.get("tickets", {}).get(str(message.get("ticket") or ""))
+                if info is not None:
+                    info["transferError"] = str(exc)
+                    info["stagingPath"] = str(message.get("stagingPath") or "")
+                    core.save_state(state)
+                raise
         if action == "status":
             response = core.handle_status(state)
             response["version"] = VERSION
