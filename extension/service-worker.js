@@ -24,7 +24,7 @@ function scheduleCommit(downloadId) {
     }
   };
   const result = commitQueue.then(task, task);
-  commitQueue = result.catch(() => {});
+  commitQueue = result.catch(error => setLastError(String(error?.message || error)));
 }
 
 async function scheduleCommitIfAlreadyComplete(downloadId) {
@@ -125,16 +125,25 @@ async function removePendingEntry(downloadId) {
 }
 
 async function setLastError(message) {
-  await chrome.storage.local.set({
-    lastError: message,
-    lastErrorAt: new Date().toISOString(),
-  });
+  try {
+    await chrome.storage.local.set({
+      lastError: message,
+      lastErrorAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    // A full disk can prevent even the error report from being persisted.
+    console.error('Download Butler:', message, 'Could not persist error:', error);
+  }
   await chrome.action.setBadgeText({ text: '!' }).catch(() => {});
 }
 
 async function clearLastError() {
-  await chrome.storage.local.remove(['lastError', 'lastErrorAt']);
-  await chrome.action.setBadgeText({ text: '' }).catch(() => {});
+  try {
+    await chrome.storage.local.remove(['lastError', 'lastErrorAt']);
+    await chrome.action.setBadgeText({ text: '' }).catch(() => {});
+  } catch (error) {
+    console.warn('Download Butler could not clear stored error:', error);
+  }
 }
 
 async function addHistory(entry) {
@@ -183,7 +192,16 @@ async function cancelIfInProgress(downloadId) {
   try {
     const items = await chrome.downloads.search({ id: downloadId });
     if (items[0]?.state === 'in_progress') {
-      await chrome.downloads.cancel(downloadId);
+      await new Promise(resolve => {
+        chrome.downloads.cancel(downloadId, () => {
+          // State can change between search and cancel.
+          const error = chrome.runtime.lastError;
+          if (error && !/must be in progress/i.test(error.message || '')) {
+            console.warn('Download Butler could not cancel download:', error.message);
+          }
+          resolve();
+        });
+      });
     }
   } catch (_) {}
 }
@@ -317,8 +335,12 @@ async function commitCompletedDownload(downloadId) {
     }
   } catch (error) {
     const transferError = String(error?.message || error);
-    await setPendingEntry(downloadId, {...entry, transferError});
-    await recordQueueOutcome(entry,'failed','Destination transfer: '+transferError);
+    try {
+      await setPendingEntry(downloadId, {...entry, transferError});
+      await recordQueueOutcome(entry,'failed','Destination transfer: '+transferError);
+    } catch (storageError) {
+      console.error('Download Butler could not persist transfer outcome:', storageError);
+    }
     await setLastError('Destination transfer: '+transferError);
   }
 }
@@ -466,19 +488,32 @@ function collectSelectedLinksInPage() {
   return output;
 }
 
-async function ensureContextMenu() {
-  try {
-    await chrome.contextMenus.removeAll();
-    chrome.contextMenus.create({
-      id: BATCH_MENU_ID,
-      title: 'Download links in selection with Butler…',
-      contexts: ['selection'],
+let menuSetup = Promise.resolve();
+function ensureContextMenu() {
+  menuSetup = menuSetup.then(async () => {
+    await new Promise((resolve, reject) => {
+      chrome.contextMenus.removeAll(() => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
     });
-  } catch (error) {
-    console.warn('Download Butler could not create context menu:', error);
-  }
+    await new Promise((resolve, reject) => {
+      chrome.contextMenus.create({
+        id: BATCH_MENU_ID,
+        title: 'Download links in selection with Butler…',
+        contexts: ['selection'],
+      }, () => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
+    });
+  }).catch(error => console.warn('Download Butler could not create context menu:', error));
+  return menuSetup;
 }
 
+// Chrome persists context menus across service worker restarts.
 chrome.runtime.onInstalled.addListener(() => {
   ensureContextMenu();
   recoverCompletedPendingDownloads();
@@ -487,7 +522,6 @@ chrome.runtime.onStartup.addListener(() => {
   ensureContextMenu();
   recoverCompletedPendingDownloads();
 });
-ensureContextMenu();
 recoverCompletedPendingDownloads();
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
