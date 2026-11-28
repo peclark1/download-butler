@@ -12,7 +12,7 @@ async function refreshProgress() {
   if (!response?.ok) return false;
   const q = response.progress;
   $('queueStatus').classList.remove('hidden');
-  $('queueStatus').textContent = `${q.queued} queued · ${q.active} active · ${q.completed} saved · ${q.failed} failed` + (q.errors.length ? '\n'+q.errors.join('\n') : '');
+  $('queueStatus').textContent = `${q.queued} queued · ${q.active} active · ${q.completed} saved · ${q.skipped ?? 0} skipped · ${q.blocked ?? 0} blocked · ${q.failed} failed` + (q.errors.length ? '\n'+q.errors.join('\n') : '');
   if (!q.active && !q.queued) clearInterval(progressTimer);
   return true;
 }
@@ -126,8 +126,9 @@ async function load() {
     return;
   }
   batch = response.batch;
-  const prefs = await chrome.storage.local.get({ batchSaveMetadata: true, batchRecursive: true, batchConcurrency: 3 });
+  const prefs = await chrome.storage.local.get({ batchSaveMetadata: true, batchRecursive: true, batchConcurrency: 3, batchSkipExisting: true });
   $('concurrency').value = prefs.batchConcurrency;
+  $('skipExisting').checked = prefs.batchSkipExisting;
   $('recursive').checked = prefs.batchRecursive;
   if (isIndex(batch.sourceTitle) && isDirectory(batch.sourceUrl)) {
     const before = batch.items.length;
@@ -201,8 +202,9 @@ $('download').addEventListener('click', async () => {
     const saveMetadata = $('saveMetadata').checked;
     if (!$('concurrency').reportValidity()) throw Error('Enter a valid concurrency limit.');
     const limit = concurrency($('concurrency').valueAsNumber);
-    await chrome.storage.local.set({ batchSaveMetadata: saveMetadata, batchConcurrency:limit });
-    const response = await chrome.runtime.sendMessage({ action: 'start_batch', batchId, items, saveMetadata, concurrency:limit });
+    const skipExisting = $('skipExisting').checked;
+    await chrome.storage.local.set({ batchSaveMetadata: saveMetadata, batchConcurrency:limit, batchSkipExisting:skipExisting });
+    const response = await chrome.runtime.sendMessage({ action: 'start_batch', batchId, items, saveMetadata, concurrency:limit, skipExisting });
     if (response?.cancelled) {
       busy = false; updateCount();
       $('download').textContent = 'Choose Folder & Download';
@@ -214,10 +216,10 @@ $('download').addEventListener('click', async () => {
 
     const total = response.total;
     const destination = response.directoryPath || 'the selected folder';
-    showSuccess(`Queued ${total} files for ${destination}. ${limit === 0 ? 'Unlimited concurrency.' : 'Maximum '+limit+' concurrent downloads.'} You may close this tab.${saveMetadata ? ' Metadata will be written as files complete.' : ''}`);
+    showSuccess(`Queued ${total} files for ${destination}. ${response.skipped || 0} existing files skipped; ${response.blocked || 0} blocked. ${limit === 0 ? 'Unlimited concurrency.' : 'Maximum '+limit+' concurrent downloads.'} You may close this tab.${saveMetadata ? ' Metadata will be written as files complete.' : ''}`);
     watchProgress();
     completed = true; busy = false; $('scan').disabled = true;
-    $('download').textContent = 'Batch queued';
+    $('download').textContent = total ? 'Batch queued' : 'Batch checked';
     $('cancel').textContent = 'Close';
     $('cancel').disabled = false;
     for (const input of document.querySelectorAll('input')) input.disabled = true;

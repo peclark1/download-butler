@@ -1,4 +1,4 @@
-# Download Butler 0.7.0 — macOS and Ubuntu
+# Download Butler 0.8.0 — macOS and Ubuntu
 
 Download Butler is a Chrome extension plus a small local native helper that gives Chrome a more useful download workflow:
 
@@ -246,3 +246,7 @@ Manual tests: use a slow directory with at least 5 files, verify 3 active by def
 ## Reliable network-share transfers (v0.7.0)
 
 Completed browser downloads are copied as bytes into a uniquely named sibling .part file, verified by SHA-256, and published by a same-directory rename. No filesystem metadata copying is required. The original staging file is retained until a verified transfer receipt is saved. Existing batch destinations are never deliberately overwritten; identical existing data can be adopted, and differing data is reported as a conflict. A single-file Save As can still explicitly approve replacing an existing file. Pending destinations are reserved across batches and native state is protected by a process-owned flock on macOS/Linux rather than a stale directory timeout. Outstanding tickets no longer expire. Transfer failures retain their staging paths and errors; the popup's Retry completed transfers button retries available completed Chrome downloads without starting new downloads. Missing/interrupted browser downloads require separate investigation. A real GVFS SMB desktop test is still required; third-party writers should not change destinations during publication. The concurrency default remains three. Run native tests with python3 -m unittest discover -s native-host/tests and queue tests with node --test tests/*.test.mjs.
+
+## Skip existing files (v0.8.0)
+
+Batch downloads now default to Skip existing files. The native helper checks the exact requested destination (including relative directories) before creating a ticket or starting a browser download. Existing nonempty regular files are reported as skipped, without reading their contents or updating metadata. Zero-byte files, nonregular destinations, and missing destinations reserved by an outstanding ticket are reported as blocked, not successful skips. A completely skipped batch is successful with zero downloads. Uncheck Skip existing files to use the previous renamed-copy behavior; the preference is remembered. No existing destination is deleted by this policy. Skipping is based on presence, not validation of remote size or archive integrity. Source filenames ending in .1 or .2 are treated literally. Update both extension and native helper before use.

@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 import download_butler_host as core
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 METADATA_VERSION = 2
 METADATA_SUFFIX = ".download-info.md"
 INDEX_FILENAME = "Download Butler Index.md"
@@ -350,6 +350,7 @@ def handle_prepare_batch(message: dict, state: dict) -> dict:
     source_title = clean_text(message.get("sourcePageTitle"), 1000)
     source_url = clean_text(message.get("sourcePageUrl"), 8000)
     save_metadata = bool(message.get("saveMetadata", True))
+    skip_existing = bool(message.get("skipExisting", True))
 
     initial_dir = core.existing_initial_dir(state, site_key, remember_per_site)
     selected = core.choose_folder(initial_dir)
@@ -363,6 +364,8 @@ def handle_prepare_batch(message: dict, state: dict) -> dict:
 
     reserved_by_folder: dict[Path, set[str]] = {}
     prepared = []
+    skipped = []
+    blocked = []
     root = directory.resolve()
     for raw in raw_items:
         if not isinstance(raw, dict):
@@ -382,11 +385,30 @@ def handle_prepare_batch(message: dict, state: dict) -> dict:
                 raise RuntimeError('Directory path escapes destination')
             folder.mkdir(exist_ok=True)
         reserved = reserved_by_folder.setdefault(folder, core.reserved_names_for(state, folder))
-        destination = unique_destination(
-            folder,
-            core.safe_filename_component(str(raw.get("filename") or "download")),
-            reserved,
-        )
+        requested = core.safe_filename_component(str(raw.get("filename") or "download"))
+        candidate = folder / requested
+        if skip_existing:
+            record = {"url": url, "targetFilename": requested, "destinationPath": str(candidate)}
+            if candidate.is_symlink():
+                blocked.append({**record, "reason": "Destination is a symbolic link"})
+                continue
+            try:
+                existing = candidate.stat()
+            except FileNotFoundError:
+                existing = None
+            if existing is not None:
+                if candidate.is_file() and existing.st_size > 0:
+                    skipped.append({**record, "size": existing.st_size, "reason": "Existing nonempty file"})
+                else:
+                    blocked.append({**record, "reason": "Destination is empty or is not a regular file"})
+                continue
+            if not destination_available(candidate, reserved):
+                blocked.append({**record, "reason": "Destination reserved by a pending download, metadata, or another selected file"})
+                continue
+            destination = candidate
+            reserve_destination(destination, reserved)
+        else:
+            destination = unique_destination(folder, requested, reserved)
         stage_name = core.staging_filename("batch", destination.name)
         ticket = core.new_ticket(
             state,
@@ -418,10 +440,11 @@ def handle_prepare_batch(message: dict, state: dict) -> dict:
             "ticket": ticket,
         })
 
-    if not prepared:
+    if not prepared and not skipped and not blocked:
         raise RuntimeError("batch did not contain any supported http/https downloads")
     core.save_state(state)
-    return {"ok": True, "directoryPath": str(directory), "items": prepared}
+    return {"ok": True, "directoryPath": str(directory), "items": prepared,
+            "skipped": skipped, "blocked": blocked}
 
 
 def handle_commit(message: dict, state: dict) -> dict:

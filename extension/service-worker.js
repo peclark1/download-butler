@@ -1,7 +1,7 @@
 import {concurrency,availableSlots} from './queue-policy.js';
 import {parts,isDirectory,isIndex,child} from './directory.js';
 const HOST_NAME = 'com.downloadbutler.host';
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const BATCH_MENU_ID = 'download-butler-selection';
 let promptQueue = Promise.resolve();
 let commitQueue = Promise.resolve();
@@ -580,7 +580,7 @@ async function getBatchRequest(batchId) {
   return result[key] || null;
 }
 
-async function startBatch(batchId, requestedItems, saveMetadata = true, requestedLimit = 3) {
+async function startBatch(batchId, requestedItems, saveMetadata = true, requestedLimit = 3, skipExisting = true) {
   const limit = concurrency(requestedLimit);
   if (await readQueue(batchId)) throw Error('Batch already queued.');
   const batch = await getBatchRequest(batchId);
@@ -616,10 +616,8 @@ async function startBatch(batchId, requestedItems, saveMetadata = true, requeste
   }
   if (!items.length) throw new Error('No files are selected for download.');
   if (items.length > 250) throw Error('Batch exceeds 250 files');
-  if (items.some(x => x.relativeDirs.length)) {
-    const status = await chrome.runtime.sendNativeMessage(HOST_NAME,{action:'status'});
-    if (status?.version !== VERSION) throw Error('Install the updated Download Butler native helper before downloading directories.');
-  }
+  const status = await chrome.runtime.sendNativeMessage(HOST_NAME,{action:'status'});
+  if (status?.version !== VERSION) throw Error('Install the updated Download Butler native helper before starting a batch.');
 
   const settings = await getSettings();
   const response = await chrome.runtime.sendNativeMessage(HOST_NAME, {
@@ -631,6 +629,7 @@ async function startBatch(batchId, requestedItems, saveMetadata = true, requeste
     sourcePageUrl: batch.sourceUrl || '',
     rememberPerSite: settings.rememberPerSite,
     saveMetadata: Boolean(saveMetadata),
+    skipExisting: Boolean(skipExisting),
   });
 
   if (!response || response.ok !== true) {
@@ -639,11 +638,13 @@ async function startBatch(batchId, requestedItems, saveMetadata = true, requeste
   }
 
   const queue = {batchId, limit, siteKey:batch.siteKey || '', directoryPath:response.directoryPath,
-    items:(response.items || []).map(prepared => ({...prepared,state:'queued'}))};
+    items:(response.items || []).map(prepared => ({...prepared,state:'queued'})),
+    skipped:response.skipped || [], blocked:response.blocked || []};
   await saveQueue(queue);
   await chrome.storage.local.remove(batchRequestKey(batchId));
   wakeQueues();
-  return {ok:true,directoryPath:queue.directoryPath,total:queue.items.length};
+  return {ok:true,directoryPath:queue.directoryPath,total:queue.items.length,
+    skipped:queue.skipped.length, blocked:queue.blocked.length};
 }
 
 // Persist queued files separately from native tickets. Serialize all queue pumps;
@@ -667,7 +668,9 @@ async function queueProgress(id) {
     active:q.items.filter(x=>['starting','active'].includes(x.state)).length,
     completed:q.items.filter(x=>x.state==='saved').length,
     failed:q.items.filter(x=>x.state==='failed').length,
-    errors:q.items.filter(x=>x.state==='failed').map(x=>x.targetFilename+': '+x.error)};
+    skipped:(q.skipped || []).length, blocked:(q.blocked || []).length,
+    errors:[...q.items.filter(x=>x.state==='failed').map(x=>x.targetFilename+': '+x.error),
+      ...(q.blocked || []).map(x=>x.destinationPath+': '+x.reason)]};
 }
 async function reconcile(queue, entry) {
   let download;
@@ -804,7 +807,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message?.action === 'start_batch' && message.batchId) {
-    startBatch(message.batchId, message.items, message.saveMetadata !== false, message.concurrency ?? 3)
+    startBatch(message.batchId, message.items, message.saveMetadata !== false, message.concurrency ?? 3, message.skipExisting !== false)
       .then((result) => sendResponse(result))
       .catch(async (error) => {
         await setLastError(String(error?.message || error));
