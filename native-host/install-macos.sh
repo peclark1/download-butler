@@ -57,10 +57,10 @@ Next:
   3. Click "Load unpacked"
   4. Select the project's extension folder
   5. Confirm the extension ID is $EXTENSION_ID
-  6. In Chrome Settings > Downloads, turn OFF Chrome's own
-     "Ask where to save each file before downloading" option.
+  6. Keep Chrome's own Save As preference unless you opt into Butler's
+     single-file management in the extension popup.
 
-Then download a small test file. Download Butler should show the Save As dialog.
+Then download a small test file. Chrome should handle it normally by default.
 For batch mode, select several linked files on a page, Control-click the selection,
 and choose "Download links in selection with Butler…". v0.8.0 can also write a
 .download-info.md sidecar for each file plus Download Butler Index.md.

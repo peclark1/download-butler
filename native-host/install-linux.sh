@@ -50,5 +50,5 @@ for browser in ("google-chrome", "chromium"):
 print("Native helper:", wrapper)
 PY
 echo "Load or reload the extension at chrome://extensions."
-echo "Turn off Chrome's Ask where to save each file before downloading."
+echo "Ordinary downloads use Chrome's own Save As preference unless you enable Butler single-file management."
 echo "Use Download Butler's popup to verify native helper status."

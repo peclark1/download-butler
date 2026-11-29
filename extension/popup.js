@@ -1,5 +1,6 @@
 const DEFAULTS = {
   enabled: true,
+  manageSingleDownloads: false,
   rememberPerSite: false,
   eraseChromeHistory: true,
   saveSingleMetadata: false,
@@ -19,11 +20,12 @@ async function load() {
   });
 
   $('enabled').checked = data.enabled;
+  $('manageSingleDownloads').checked = data.manageSingleDownloads;
   $('rememberPerSite').checked = data.rememberPerSite;
   $('eraseChromeHistory').checked = data.eraseChromeHistory;
   $('saveSingleMetadata').checked = data.saveSingleMetadata;
 
-  for (const id of ['enabled', 'rememberPerSite', 'eraseChromeHistory', 'saveSingleMetadata']) {
+  for (const id of ['enabled', 'manageSingleDownloads', 'rememberPerSite', 'eraseChromeHistory', 'saveSingleMetadata']) {
     $(id).addEventListener('change', async (event) => {
       await chrome.storage.local.set({ [id]: event.target.checked });
     });
