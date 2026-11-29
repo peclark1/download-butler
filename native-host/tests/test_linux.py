@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import download_butler_host as host
 
 
+@unittest.skipIf(sys.platform == "win32", "Zenity tests use POSIX paths")
 class LinuxDialogs(unittest.TestCase):
     def test_save(self):
         with patch.object(host.sys, "platform", "linux"), patch.object(host, "run_zenity", return_value="/tmp/a b.pdf") as dialog:

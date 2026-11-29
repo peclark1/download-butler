@@ -13,7 +13,7 @@ class SkipExisting(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.state = {"tickets": {}}
 
     def item(self, name="archive.zip", dirs=None):
