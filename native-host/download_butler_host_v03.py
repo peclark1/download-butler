@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime
-import fcntl
+import errno
+import sys
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,7 @@ from urllib.parse import quote
 
 import download_butler_host as core
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 METADATA_VERSION = 2
 METADATA_SUFFIX = ".download-info.md"
 INDEX_FILENAME = "Download Butler Index.md"
@@ -215,12 +216,31 @@ def host_state_lock():
     """Kernel-owned lock: never steal an active long-running transfer's lock."""
     core.STATE_DIR.mkdir(parents=True, exist_ok=True)
     lock = core.STATE_DIR / HOST_STATE_LOCK_NAME
-    with lock.open("a") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    with lock.open("a+b") as handle:
+        if sys.platform == "win32":
+            import msvcrt
+            # Lock a byte even past EOF; never delete or steal a live lock.
+            while True:
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    time.sleep(0.1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 @contextmanager
@@ -511,6 +531,7 @@ def dispatch(message: dict) -> dict:
 
 def main() -> int:
     try:
+        core.configure_stdio()
         message = core.read_message()
         if message is None:
             return 0
