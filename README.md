@@ -250,3 +250,8 @@ Completed browser downloads are copied as bytes into a uniquely named sibling .p
 ## Skip existing files (v0.8.0)
 
 Batch downloads now default to Skip existing files. The native helper checks the exact requested destination (including relative directories) before creating a ticket or starting a browser download. Existing nonempty regular files are reported as skipped, without reading their contents or updating metadata. Zero-byte files, nonregular destinations, and missing destinations reserved by an outstanding ticket are reported as blocked, not successful skips. A completely skipped batch is successful with zero downloads. Uncheck Skip existing files to use the previous renamed-copy behavior; the preference is remembered. No existing destination is deleted by this policy. Skipping is based on presence, not validation of remote size or archive integrity. Source filenames ending in .1 or .2 are treated literally. Update both extension and native helper before use.
+
+
+## Windows 10/11 preview
+
+See [Windows installation and testing](WINDOWS.md) for the x64 native helper package and current limitations. Windows support is experimental pending desktop and SMB validation.

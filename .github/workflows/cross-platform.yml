@@ -1,0 +1,52 @@
+name: Cross-platform tests and Windows package
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: python -m unittest discover -s native-host/tests -v
+  windows-package:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - run: python -m pip install pyinstaller==6.16.0
+      - run: python -m PyInstaller --clean --noconfirm --onefile --console --name download_butler_host native-host/download_butler_host_v03.py
+      - name: Smoke-test packaged host
+        shell: pwsh
+        run: |
+          python -c "import json,struct,subprocess,os,tempfile; p=json.dumps({'action':'status'}).encode(); t=tempfile.TemporaryDirectory(); r=subprocess.run(['dist/download_butler_host.exe'],input=struct.pack('@I',len(p))+p,capture_output=True,env=dict(os.environ,LOCALAPPDATA=t.name),timeout=60,check=True); n=struct.unpack('@I',r.stdout[:4])[0]; assert n==len(r.stdout[4:]); assert json.loads(r.stdout[4:])['version']=='0.9.0'"
+      - name: Assemble package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/native-host | Out-Null
+          Copy-Item -Recurse extension package/extension
+          Copy-Item README.md,WINDOWS.md package/
+          Copy-Item dist/download_butler_host.exe package/native-host/
+          Copy-Item native-host/*-windows.ps1,native-host/*-windows.cmd package/native-host/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Download-Butler-0.9.0-Windows-x64
+          path: package/
+          if-no-files-found: error
