@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Download Butler native-messaging host.
 
-Native UI supports macOS and Linux. The messaging and file-move layer is shared.
+Native UI supports macOS, Linux and Windows. The messaging and file-move layer is shared.
 """
 
 from __future__ import annotations
@@ -79,6 +79,13 @@ def reserved_names_for(state: dict, folder: Path) -> set[str]:
                 names.add(candidate.name.casefold())
                 names.add((candidate.name + ".download-info.md").casefold())
     return names
+
+
+def configure_stdio() -> None:
+    if sys.platform == "win32":
+        import msvcrt
+        for stream in (sys.stdin, sys.stdout):
+            msvcrt.setmode(stream.fileno(), os.O_BINARY)
 
 
 def read_message() -> dict | None:
@@ -222,12 +229,35 @@ def choose_folder_linux(initial_dir: Path) -> str | None:
                       f"--filename={initial_dir}/")
 
 
+def windows_dialog(initial_dir: Path, filename: str | None = None) -> str | None:
+    # Tk delegates to native Windows file dialogs; Unix needs no Tk dependency.
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        root.attributes("-topmost", True)
+        root.update()
+        if filename is None:
+            result = filedialog.askdirectory(parent=root, initialdir=str(initial_dir),
+                mustexist=True, title="Download Butler - Choose download folder")
+        else:
+            result = filedialog.asksaveasfilename(parent=root, initialdir=str(initial_dir),
+                initialfile=filename, confirmoverwrite=True,
+                title="Download Butler - Save download as")
+        return str(result) if result else None
+    finally:
+        root.destroy()
+
+
 def choose_destination(filename: str, initial_dir: Path) -> str | None:
     if sys.platform == "darwin":
         return choose_destination_macos(filename, initial_dir)
     if sys.platform.startswith("linux"):
         return choose_destination_linux(filename, initial_dir)
-    raise RuntimeError("The native Save As dialog is supported on macOS and Linux only.")
+    if sys.platform == "win32":
+        return windows_dialog(initial_dir, filename)
+    raise RuntimeError("Unsupported platform for Save As")
 
 
 def choose_folder(initial_dir: Path) -> str | None:
@@ -235,7 +265,9 @@ def choose_folder(initial_dir: Path) -> str | None:
         return choose_folder_macos(initial_dir)
     if sys.platform.startswith("linux"):
         return choose_folder_linux(initial_dir)
-    raise RuntimeError("The native folder chooser is supported on macOS and Linux only.")
+    if sys.platform == "win32":
+        return windows_dialog(initial_dir)
+    raise RuntimeError("Unsupported platform for folder chooser")
 
 
 def safe_filename_component(raw: str) -> str:
@@ -244,7 +276,15 @@ def safe_filename_component(raw: str) -> str:
     name = name.rstrip(". ")
     if not name or set(name) == {"."}:
         name = "download"
-    return name[:180]
+    name = name[:180].rstrip(". ")
+    if sys.platform == "win32" and windows_reserved_name(name):
+        name = "_" + name[:179]
+    return name or "download"
+
+
+def windows_reserved_name(name: str) -> bool:
+    stem = name.split(".", 1)[0].rstrip(" ").upper()
+    return bool(re.fullmatch(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])", stem))
 
 
 def staging_filename(download_id: str, original_filename: str) -> str:
@@ -560,7 +600,19 @@ def handle_reveal(message: dict) -> dict:
         subprocess.Popen([opener, str(folder)], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"ok": True}
-    raise RuntimeError("Reveal is supported on macOS and Linux only")
+    if sys.platform == "win32":
+        target = path.absolute()
+        if target.is_file():
+            subprocess.Popen(["explorer.exe", "/select," + str(target)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        else:
+            folder = target if target.is_dir() else target.parent
+            if not folder.is_dir():
+                raise RuntimeError("Download folder no longer exists")
+            os.startfile(str(folder))
+        return {"ok": True}
+    raise RuntimeError("Unsupported platform for Reveal")
 
 
 def handle_status(state: dict) -> dict:
@@ -592,6 +644,7 @@ def dispatch(message: dict) -> dict:
 
 def main() -> int:
     try:
+        configure_stdio()
         message = read_message()
         if message is None:
             return 0

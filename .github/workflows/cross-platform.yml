@@ -1,0 +1,98 @@
+name: Cross-platform tests and Windows installer
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: python -m unittest discover -s native-host/tests -v
+  windows-package:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build Windows setup executable
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
+          & $iscc installer/windows/DownloadButler.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed" }
+      - name: Record SHA-256 and check available Defender protection
+        shell: pwsh
+        run: |
+          $setup = Get-Item installer-output/Download-Butler-Setup-0.9.2-x64.exe
+          $hash = (Get-FileHash -Algorithm SHA256 $setup.FullName).Hash.ToLowerInvariant()
+          "$hash  $($setup.Name)" | Set-Content -Encoding ascii installer-output/SHA256SUMS.txt
+          $status = $null
+          if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
+            try { $status = Get-MpComputerStatus -ErrorAction Stop } catch { Write-Warning $_ }
+          }
+          if ($status -and $status.AntivirusEnabled) {
+            Start-MpScan -ScanType CustomScan -ScanPath $setup.FullName -ErrorAction Stop
+            $detections = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { ($_.Resources -join ' ') -like "*$($setup.Name)*" })
+            if ($detections.Count -gt 0 -or -not (Test-Path $setup.FullName)) { throw 'Defender flagged the setup candidate; do not execute or publish it.' }
+            Write-Host 'Runner Defender scan completed; this is not independent security approval.'
+          } else {
+            Write-Warning 'Defender unavailable or inactive on runner. Candidate requires independent security review.'
+          }
+      - name: Smoke-test installation and uninstallation
+        shell: pwsh
+        run: |
+          $setup = Get-Item installer-output/Download-Butler-Setup-0.9.2-x64.exe
+          $result = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Setup failed: $($result.ExitCode)" }
+          $app = Join-Path $env:LOCALAPPDATA 'Download Butler'
+          $manifest = Join-Path $app 'host\com.downloadbutler.host.json'
+          $launcher = Join-Path $app 'host\download_butler_host.cmd'
+          $oldExe = Join-Path $app 'host\download_butler_host.exe'
+          if (Test-Path $oldExe) { throw 'Unexpected frozen helper executable' }
+          foreach ($name in @('download_butler_host.py','download_butler_host_v03.py')) {
+            $installed = Join-Path $app "host\$name"
+            if ((Get-FileHash $installed).Hash -ne (Get-FileHash "native-host\$name").Hash) { throw "Source file mismatch: $name" }
+          }
+          $data = Get-Content -Raw $manifest | ConvertFrom-Json
+          if ($data.path -ne $launcher -or -not (Test-Path $launcher) -or $data.type -ne 'stdio' -or $data.name -ne 'com.downloadbutler.host' -or $data.allowed_origins -notcontains 'chrome-extension://dgapakllfejieilepaagdcidcjempiml/') { throw 'Native messaging manifest is invalid' }
+          foreach ($browser in @('Google\Chrome','Microsoft\Edge')) {
+            $key = Get-Item "HKCU:\Software\$browser\NativeMessagingHosts\com.downloadbutler.host"
+            if ($key.GetValue('') -ne $manifest) { throw "Native registration failed for $browser" }
+          }
+          $extension = Get-Content -Raw (Join-Path $app 'extension\manifest.json') | ConvertFrom-Json
+          if ($extension.version -ne '0.9.2' -or -not (Test-Path (Join-Path $app 'extension\download-policy.js'))) { throw 'Extension files missing or wrong version' }
+          python installer/windows/test_installed_launcher.py
+          if ($LASTEXITCODE -ne 0) { throw 'Installed helper failed native messaging smoke test' }
+          $sentinel = Join-Path $app 'recovery-test.txt'
+          Set-Content $sentinel 'preserve recovery state'
+          $uninstaller = Get-ChildItem $app -Filter 'unins*.exe' | Select-Object -First 1
+          $result = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or (Test-Path $launcher) -or (Test-Path (Join-Path $app 'host\download_butler_host.py')) -or (Test-Path $manifest) -or (Test-Path (Join-Path $app 'extension\manifest.json')) -or -not (Test-Path $sentinel)) { throw 'Uninstall failed or removed recovery data' }
+          foreach ($browser in @('Google\Chrome','Microsoft\Edge')) {
+            if (Test-Path "HKCU:\Software\$browser\NativeMessagingHosts\com.downloadbutler.host") { throw "Registry entry remains for $browser" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Download-Butler-Setup-0.9.2-Windows-x64-review-candidate
+          path: |
+            installer-output/Download-Butler-Setup-0.9.2-x64.exe
+            installer-output/SHA256SUMS.txt
+          if-no-files-found: error

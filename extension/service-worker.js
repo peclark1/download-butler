@@ -2,7 +2,7 @@ import {concurrency,availableSlots} from './queue-policy.js';
 import {ownsDownload, interceptOrdinaryDownload} from './download-policy.js';
 import {parts,isDirectory,isIndex,child} from './directory.js';
 const HOST_NAME = 'com.downloadbutler.host';
-const VERSION = '0.8.1';
+const VERSION = '0.9.2';
 const NATIVE_VERSION = '0.8.0';
 const BATCH_MENU_ID = 'download-butler-selection';
 let promptQueue = Promise.resolve();
@@ -643,7 +643,7 @@ async function startBatch(batchId, requestedItems, saveMetadata = true, requeste
   if (!items.length) throw new Error('No files are selected for download.');
   if (items.length > 250) throw Error('Batch exceeds 250 files');
   const status = await chrome.runtime.sendNativeMessage(HOST_NAME,{action:'status'});
-  if (status?.version !== NATIVE_VERSION) throw Error('Install the updated Download Butler native helper before starting a batch.');
+  if (![NATIVE_VERSION, '0.9.0'].includes(status?.version)) throw Error('Install the updated Download Butler native helper before starting a batch.');
 
   const settings = await getSettings();
   const response = await chrome.runtime.sendNativeMessage(HOST_NAME, {

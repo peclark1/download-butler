@@ -1,0 +1,22 @@
+Download Butler is installed! The helper uses your existing Python 3.12+ installation. No bundled Python runtime or third-party packages are installed.
+
+One-time Chrome setup (required because the extension is not yet in the Chrome Web Store):
+
+1. Open Chrome and go to chrome://extensions.
+2. Turn on Developer mode (top right).
+3. Click Load unpacked.
+4. Paste this folder path into the folder picker:
+
+   %LOCALAPPDATA%\Download Butler\extension
+
+5. Click Select Folder. Open the Download Butler popup to check that the helper is connected.
+
+The installer can open the Chrome extensions page and the extension folder for you on the final screen.
+
+Ordinary Chrome downloads are unchanged. To use Download Butler, select links on a web page, right-click, and choose Download links in selection with Butler.
+
+If Python is upgraded or moved, rerun Setup to refresh the interpreter path.
+
+When updating, finish active downloads first, run the new installer, and click Reload on Download Butler's Chrome extensions card.
+
+To uninstall, remove Download Butler from Chrome and uninstall it in Windows Settings. Saved archives and recovery state are retained.
