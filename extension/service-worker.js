@@ -1,7 +1,9 @@
 import {concurrency,availableSlots} from './queue-policy.js';
+import {ownsDownload, interceptOrdinaryDownload} from './download-policy.js';
 import {parts,isDirectory,isIndex,child} from './directory.js';
 const HOST_NAME = 'com.downloadbutler.host';
-const VERSION = '0.9.0';
+const VERSION = '0.9.1';
+const NATIVE_VERSION = '0.8.0';
 const BATCH_MENU_ID = 'download-butler-selection';
 let promptQueue = Promise.resolve();
 let commitQueue = Promise.resolve();
@@ -36,6 +38,7 @@ async function scheduleCommitIfAlreadyComplete(downloadId) {
 
 const DEFAULT_SETTINGS = {
   enabled: true,
+  manageSingleDownloads: false,
   rememberPerSite: false,
   eraseChromeHistory: true,
   saveSingleMetadata: false,
@@ -45,6 +48,7 @@ async function getSettings() {
   const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
   return {
     enabled: stored.enabled ?? true,
+    manageSingleDownloads: stored.manageSingleDownloads === true,
     rememberPerSite: stored.rememberPerSite ?? false,
     eraseChromeHistory: stored.eraseChromeHistory ?? true,
     saveSingleMetadata: stored.saveSingleMetadata ?? false,
@@ -154,9 +158,9 @@ async function addHistory(entry) {
 
 async function chooseDestination(item) {
   const settings = await getSettings();
-  if (!settings.enabled) return { bypass: true };
+  if (!interceptOrdinaryDownload(item, settings, chrome.runtime.id)) return { bypass: true };
 
-  const originalName = safeFilename(item.filename);
+  const originalName = item.filename ? safeFilename(item.filename) : filenameFromUrl(item.finalUrl || item.url);
   const siteKey = siteKeyFor(item);
 
   const response = await chrome.runtime.sendNativeMessage(HOST_NAME, {
@@ -207,6 +211,7 @@ async function cancelIfInProgress(downloadId) {
 }
 
 async function getBatchReservationForItem(item) {
+  if (!ownsDownload(item, chrome.runtime.id)) return null;
   const stage = basename(item.filename);
   if (stage) {
     const key = batchReservationKey(stage);
@@ -227,7 +232,18 @@ async function getBatchReservationForItem(item) {
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   (async () => {
+    const own = ownsDownload(item, chrome.runtime.id);
+    let managed = own;
     try {
+      // A browser download must not claim a reservation merely by URL.
+      if (!own) {
+        const settings = await getSettings();
+        if (!interceptOrdinaryDownload(item, settings, chrome.runtime.id)) {
+          suggest();
+          return;
+        }
+        managed = true;
+      }
       const batch = await getBatchReservationForItem(item);
       if (batch) {
         const r = batch.reservation;
@@ -247,6 +263,12 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
         return;
       }
 
+      if (own) {
+        // Our explicit downloads already carry a staging filename from download().
+        // Do not open a single-file dialog for an unmatched own download.
+        suggest();
+        return;
+      }
       const choice = await enqueuePrompt(() => chooseDestination(item));
 
       if (choice.bypass) {
@@ -283,9 +305,13 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
       });
       suggest({ filename: choice.stagingFilename, conflictAction: 'overwrite' });
     } catch (error) {
-      await setLastError(String(error?.message || error));
       suggest();
-      await cancelIfInProgress(item.id);
+      if (managed) {
+        await setLastError(String(error?.message || error));
+        await cancelIfInProgress(item.id);
+      } else {
+        console.warn('Download Butler left an ordinary download untouched:', error);
+      }
     }
   })();
   return true;
@@ -617,7 +643,7 @@ async function startBatch(batchId, requestedItems, saveMetadata = true, requeste
   if (!items.length) throw new Error('No files are selected for download.');
   if (items.length > 250) throw Error('Batch exceeds 250 files');
   const status = await chrome.runtime.sendNativeMessage(HOST_NAME,{action:'status'});
-  if (status?.version !== VERSION) throw Error('Install the updated Download Butler native helper before starting a batch.');
+  if (![NATIVE_VERSION, '0.9.0'].includes(status?.version)) throw Error('Install the updated Download Butler native helper before starting a batch.');
 
   const settings = await getSettings();
   const response = await chrome.runtime.sendNativeMessage(HOST_NAME, {

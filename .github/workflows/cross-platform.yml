@@ -1,4 +1,4 @@
-name: Cross-platform tests and Windows package
+name: Cross-platform tests and Windows installer
 on:
   push:
   pull_request:
@@ -49,4 +49,44 @@ jobs:
         with:
           name: Download-Butler-0.9.0-Windows-x64
           path: package/
+          if-no-files-found: error
+
+      - name: Build Windows setup executable
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
+          & $iscc installer/windows/DownloadButler.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed" }
+      - name: Smoke-test installation and uninstallation
+        shell: pwsh
+        run: |
+          $setup = Get-Item installer-output/Download-Butler-Setup-0.9.1-x64.exe
+          $result = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Setup failed: $($result.ExitCode)" }
+          $app = Join-Path $env:LOCALAPPDATA 'Download Butler'
+          $manifest = Join-Path $app 'host\com.downloadbutler.host.json'
+          $exe = Join-Path $app 'host\download_butler_host.exe'
+          $data = Get-Content -Raw $manifest | ConvertFrom-Json
+          if ($data.path -ne $exe -or -not (Test-Path $exe) -or $data.type -ne 'stdio' -or $data.name -ne 'com.downloadbutler.host' -or $data.allowed_origins -notcontains 'chrome-extension://dgapakllfejieilepaagdcidcjempiml/') { throw 'Native messaging manifest is invalid' }
+          foreach ($browser in @('Google\Chrome','Microsoft\Edge')) {
+            $key = Get-Item "HKCU:\Software\$browser\NativeMessagingHosts\com.downloadbutler.host"
+            if ($key.GetValue('') -ne $manifest) { throw "Native registration failed for $browser" }
+          }
+          $extension = Get-Content -Raw (Join-Path $app 'extension\manifest.json') | ConvertFrom-Json
+          if ($extension.version -ne '0.9.1' -or -not (Test-Path (Join-Path $app 'extension\download-policy.js'))) { throw 'Extension files missing or wrong version' }
+          python -c "import json,struct,subprocess,os; p=json.dumps({'action':'status'}).encode(); r=subprocess.run([os.path.join(os.environ['LOCALAPPDATA'],'Download Butler','host','download_butler_host.exe')],input=struct.pack('@I',len(p))+p,capture_output=True,timeout=60,check=True); n=struct.unpack('@I',r.stdout[:4])[0]; assert n==len(r.stdout[4:]); assert json.loads(r.stdout[4:])['version']=='0.9.0'"
+          if ($LASTEXITCODE -ne 0) { throw 'Installed helper failed native messaging smoke test' }
+          $sentinel = Join-Path $app 'recovery-test.txt'
+          Set-Content $sentinel 'preserve recovery state'
+          $uninstaller = Get-ChildItem $app -Filter 'unins*.exe' | Select-Object -First 1
+          $result = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or (Test-Path $exe) -or (Test-Path $manifest) -or (Test-Path (Join-Path $app 'extension\manifest.json')) -or -not (Test-Path $sentinel)) { throw 'Uninstall failed or removed recovery data' }
+          foreach ($browser in @('Google\Chrome','Microsoft\Edge')) {
+            if (Test-Path "HKCU:\Software\$browser\NativeMessagingHosts\com.downloadbutler.host") { throw "Registry entry remains for $browser" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Download-Butler-Setup-0.9.1-Windows-x64
+          path: installer-output/Download-Butler-Setup-0.9.1-x64.exe
           if-no-files-found: error

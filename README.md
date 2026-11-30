@@ -1,6 +1,6 @@
-# Download Butler 0.8.0 — macOS and Ubuntu
+# Download Butler 0.9.1 — macOS, Ubuntu and Windows preview
 
-Download Butler is a Chrome extension plus a small local native helper that gives Chrome a more useful download workflow:
+Download Butler is a Chrome extension plus a small local native helper for explicit batch downloads. Ordinary Chrome downloads are left alone by default. Enable **Manage ordinary single-file downloads (optional)** in the popup only if you want the original native Save As workflow described below:
 
 1. A normal Chrome-managed download starts.
 2. Download Butler shows a native macOS **Save As** dialog before Chrome chooses the filename.
@@ -120,17 +120,17 @@ The prototype uses Python 3 for the native-messaging process. The installer reco
 
 The fixed development ID is intentional; the native messaging host is allowed to accept messages only from this extension ID.
 
-### 3. Turn off Chrome's own Save As prompt
+### 3. Choose Chrome's Save As preference
 
-In **Chrome Settings → Downloads**, turn OFF:
+For normal downloads, set **Chrome Settings → Downloads** according to your preference. If you opt into Butler's single-file management, turn OFF:
 
 **Ask where to save each file before downloading**
 
-Download Butler supplies the prompt instead. Leaving Chrome's setting on may result in a second Chrome Save As dialog for the staging file.
+In optional single-file mode, Download Butler supplies the prompt instead. Leaving Chrome's setting on may result in a second Chrome Save As dialog for the staging file. Explicit Butler batches use Chrome's download API with saveAs disabled.
 
 ### 4. Test it
 
-Download a small file from a web page. You should get a macOS Save As dialog. Choose a location. After the download completes, the file should appear at the selected location.
+Download a small file from a web page using Chrome's usual download workflow. Verify Butler does not prompt or rename it by default. Then use the Butler context menu on a small selection and verify the files arrive in the chosen folder.
 
 Click the Download Butler toolbar icon to see:
 
@@ -180,13 +180,13 @@ It contains folder history, optional per-site folder choices, and short-lived au
 
 ## Current scope
 
-The native Save As, folder chooser and Reveal UI support macOS and Linux; batch and metadata code is shared. Windows remains a future target.
+The native Save As, folder chooser and Reveal UI support macOS, Linux and the Windows x64 preview; batch and metadata code is shared.
 
 Good next steps are:
 
 - teach collection/catalog web tools to recognize `*.download-info.md` and show the provenance beside the corresponding file
 
-- Windows SaveFileDialog backend and installer
+- Windows x64 native helper and graphical installer (preview)
 - Linux: Zenity backend and installer implemented in v0.5.0
 - favorite destination folders in the popup
 - a recent-folder chooser in the Save workflow
@@ -231,7 +231,7 @@ sudo apt install python3 zenity xdg-utils
 ./native-host/install-linux.sh
 ```
 
-Run the installer as your desktop user, not with sudo. Open chrome://extensions, enable Developer mode, and load the repository's extension directory (or reload an existing copy). Confirm the extension ID is dgapakllfejieilepaagdcidcjempiml. Turn off Chrome's own Ask where to save each file before downloading setting. Check native helper status in the extension popup. State is stored in the XDG configuration directory under download-butler. Snap and Flatpak browsers have different sandbox and native messaging constraints and are not supported by this installer.
+Run the installer as your desktop user, not with sudo. Open chrome://extensions, enable Developer mode, and load the repository's extension directory (or reload an existing copy). Confirm the extension ID is dgapakllfejieilepaagdcidcjempiml. Keep Chrome's Ask where to save each file before downloading setting at your preferred value unless you opt into Butler's single-file management. Check native helper status in the extension popup. State is stored in the XDG configuration directory under download-butler. Snap and Flatpak browsers have different sandbox and native messaging constraints and are not supported by this installer.
 
 Zenity supplies Save As and folder selection dialogs. Reveal uses the freedesktop file manager interface when available, otherwise opens the containing folder via xdg-open. The existing recursive batch, metadata and remembered destination functionality is unchanged. To uninstall the helper while keeping history, run ./native-host/uninstall-linux.sh.
 
@@ -251,7 +251,10 @@ Completed browser downloads are copied as bytes into a uniquely named sibling .p
 
 Batch downloads now default to Skip existing files. The native helper checks the exact requested destination (including relative directories) before creating a ticket or starting a browser download. Existing nonempty regular files are reported as skipped, without reading their contents or updating metadata. Zero-byte files, nonregular destinations, and missing destinations reserved by an outstanding ticket are reported as blocked, not successful skips. A completely skipped batch is successful with zero downloads. Uncheck Skip existing files to use the previous renamed-copy behavior; the preference is remembered. No existing destination is deleted by this policy. Skipping is based on presence, not validation of remote size or archive integrity. Source filenames ending in .1 or .2 are treated literally. Update both extension and native helper before use.
 
+## Ordinary downloads are opt-in (v0.8.1)
 
-## Windows 10/11 preview
+Existing installations default to batch-only management even if the main enable checkbox was previously checked. Browser-initiated downloads never claim Butler batch reservations based on a matching URL. The optional single-file setting is separate from the main enable switch, which also controls batch downloads. Chrome's own download preferences apply to ordinary downloads. The v0.8.0 native helper remains compatible; reload the extension to update. Previously managed pending downloads remain recoverable. Browser-level verification of the optional native Save As rename flow is still required.
 
-See [Windows installation and testing](WINDOWS.md) for the x64 native helper package and current limitations. Windows support is experimental pending desktop and SMB validation.
+## Windows installer (x64 preview)
+
+See [WINDOWS.md](WINDOWS.md) for Setup.exe. No Git, Python or administrator access is required. The wizard installs the helper and extension files, registers native messaging, and guides the one-time Chrome Load unpacked step. Ordinary downloads remain unmanaged by default.
