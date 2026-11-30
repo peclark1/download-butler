@@ -2,29 +2,25 @@
 
 ## Install
 
-1. Download the Windows Setup artifact from a successful [GitHub Actions run](https://github.com/peclark1/download-butler/actions), extract the ZIP, and double-click Download-Butler-Setup-0.9.1-x64.exe. GitHub may require sign-in. The unsigned preview may trigger SmartScreen; verify the source before running it.
-2. Follow the setup wizard as your regular Windows user. No administrator rights, Python, Git, or PowerShell commands are needed.
-3. The final screen can open Chrome and the extension folder. At chrome://extensions enable Developer mode, click Load unpacked, and select the folder below (paste the path into the folder picker):
+1. Install Python 3.12 or newer from https://www.python.org/downloads/windows/. Use the normal 64-bit installer/runtime and keep Tcl/Tk enabled. Python's standard library is sufficient; no pip packages are needed.
+2. After the new setup package has passed security review, extract its ZIP and double-click Download-Butler-Setup-0.9.2-x64.exe. Run Setup as your regular Windows user. It detects a working Python installation (PythonCore registry registration, then PATH) and refuses to proceed if Python or Tk is missing. It never installs Python itself.
+3. Follow the graphical wizard. It installs the two readable Python helper scripts, a small native messaging command launcher pointing at the detected Python executable, the Chrome/Edge registrations, and the extension files.
+4. On the Chrome extensions page, enable Developer mode, click Load unpacked, and select:
 
        %LOCALAPPDATA%\Download Butler\extension
 
-4. Open the Download Butler popup. The native helper should report 0.9.0. The extension reports 0.9.1. Ordinary Chrome downloads stay unmanaged by default.
+5. Open the popup. The extension version is 0.9.2; the compatible native helper protocol version is 0.9.0. Normal Chrome downloads are unchanged by default.
 
-Chrome requires manual approval of unpacked extensions on personal Windows PCs. We do not alter enterprise policies or browser security settings. Edge native messaging is registered too; Edge extension loading is experimental.
-
-The installed files remain in LOCALAPPDATA\Download Butler. You may delete the downloaded installer ZIP once setup succeeds.
+Chrome requires manual loading of unpacked extensions on personal Windows PCs. No browser security settings or enterprise policies are modified by Setup. Edge registration is experimental.
 
 ## Update or uninstall
 
-Finish active transfers before updating. Run the newer installer, then reload Download Butler in chrome://extensions. To uninstall, remove the extension from Chrome and choose Download Butler in Windows Settings > Apps. Recovery state and archived downloads are intentionally preserved.
+Finish active transfers before updating. Run Setup again if you move or remove the Python runtime or install a different Python version. Reload the extension in Chrome after updating. To uninstall, remove the extension from Chrome and uninstall Download Butler in Windows Settings > Apps. The Python installation, recovery state and archived downloads are retained.
 
-## Developer build
+## Build (developers)
 
-Build the helper with 64-bit Python 3.12 and PyInstaller 6.16.0 as before:
+Compile installer/windows/DownloadButler.iss with Inno Setup 6. No PyInstaller build is needed. CI runs cross-platform tests, compiles Setup, tests the installed launcher and uninstall, and records the installer SHA-256. Any artifact is a review candidate, not an approved release. Independent security review and interactive Chrome/Windows 10/11 desktop testing are required before distribution.
 
-    python -m pip install pyinstaller==6.16.0
-    python -m PyInstaller --clean --noconfirm --onefile --console --name download_butler_host native-host/download_butler_host_v03.py
+The original 0.9.1 frozen-helper installer was detected by Defender as Trojan:Script/Wacatac.B!ml. Its original artifacts remain a separate unresolved investigation. Do not bypass Defender or treat this source-based installer as proof of a false positive.
 
-Compile installer/windows/DownloadButler.iss with Inno Setup 6. The executable is written to installer-output. CI builds and smoke-tests the installer; an interactive Chrome/Windows 10 or 11 desktop test is still required.
-
-Test normal Chrome downloads, batch folder selection, nested directories, skipping existing files, metadata, local NTFS and mapped/UNC SMB paths, large files, cancellation and recovery. The older command-script installer remains available for developer packages.
+Test normal Chrome downloads, batch folder selection, recursive downloads, existing-file skips, metadata, local NTFS and SMB paths, large files, cancellation and transfer recovery.

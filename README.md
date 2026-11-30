@@ -1,4 +1,4 @@
-# Download Butler 0.9.1 — macOS, Ubuntu and Windows preview
+# Download Butler 0.9.2 — macOS, Ubuntu and Windows preview
 
 Download Butler is a Chrome extension plus a small local native helper for explicit batch downloads. Ordinary Chrome downloads are left alone by default. Enable **Manage ordinary single-file downloads (optional)** in the popup only if you want the original native Save As workflow described below:
 
@@ -257,4 +257,6 @@ Existing installations default to batch-only management even if the main enable 
 
 ## Windows installer (x64 preview)
 
-See [WINDOWS.md](WINDOWS.md) for Setup.exe. No Git, Python or administrator access is required. The wizard installs the helper and extension files, registers native messaging, and guides the one-time Chrome Load unpacked step. Ordinary downloads remain unmanaged by default.
+See [WINDOWS.md](WINDOWS.md) for Setup.exe. Python 3.12+ with Tcl/Tk is required; no Git, third-party Python packages or administrator access is required. The wizard detects an installed Python interpreter, installs the readable helper scripts and extension files, registers native messaging, and guides the one-time Chrome Load unpacked step. Ordinary downloads remain unmanaged by default.
+
+The 0.9.2 preview no longer packages a frozen Python executable. The earlier 0.9.1 setup artifact was flagged by Microsoft Defender and remains under investigation. Do not restore, distribute or run the flagged artifact. A different architecture is not evidence that the detection was incorrect; any new installer must be reviewed and scanned before distribution.

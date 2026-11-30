@@ -2,7 +2,7 @@ import {concurrency,availableSlots} from './queue-policy.js';
 import {ownsDownload, interceptOrdinaryDownload} from './download-policy.js';
 import {parts,isDirectory,isIndex,child} from './directory.js';
 const HOST_NAME = 'com.downloadbutler.host';
-const VERSION = '0.9.1';
+const VERSION = '0.9.2';
 const NATIVE_VERSION = '0.8.0';
 const BATCH_MENU_ID = 'download-butler-selection';
 let promptQueue = Promise.resolve();

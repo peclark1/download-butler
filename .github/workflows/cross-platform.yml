@@ -31,26 +31,6 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - run: python -m pip install pyinstaller==6.16.0
-      - run: python -m PyInstaller --clean --noconfirm --onefile --console --name download_butler_host native-host/download_butler_host_v03.py
-      - name: Smoke-test packaged host
-        shell: pwsh
-        run: |
-          python -c "import json,struct,subprocess,os,tempfile; p=json.dumps({'action':'status'}).encode(); t=tempfile.TemporaryDirectory(); r=subprocess.run(['dist/download_butler_host.exe'],input=struct.pack('@I',len(p))+p,capture_output=True,env=dict(os.environ,LOCALAPPDATA=t.name),timeout=60,check=True); n=struct.unpack('@I',r.stdout[:4])[0]; assert n==len(r.stdout[4:]); assert json.loads(r.stdout[4:])['version']=='0.9.0'"
-      - name: Assemble package
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force package/native-host | Out-Null
-          Copy-Item -Recurse extension package/extension
-          Copy-Item README.md,WINDOWS.md package/
-          Copy-Item dist/download_butler_host.exe package/native-host/
-          Copy-Item native-host/*-windows.ps1,native-host/*-windows.cmd package/native-host/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Download-Butler-0.9.0-Windows-x64
-          path: package/
-          if-no-files-found: error
-
       - name: Build Windows setup executable
         shell: pwsh
         run: |
@@ -58,35 +38,61 @@ jobs:
           if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
           & $iscc installer/windows/DownloadButler.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed" }
+      - name: Record SHA-256 and check available Defender protection
+        shell: pwsh
+        run: |
+          $setup = Get-Item installer-output/Download-Butler-Setup-0.9.2-x64.exe
+          $hash = (Get-FileHash -Algorithm SHA256 $setup.FullName).Hash.ToLowerInvariant()
+          "$hash  $($setup.Name)" | Set-Content -Encoding ascii installer-output/SHA256SUMS.txt
+          $status = $null
+          if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
+            try { $status = Get-MpComputerStatus -ErrorAction Stop } catch { Write-Warning $_ }
+          }
+          if ($status -and $status.AntivirusEnabled) {
+            Start-MpScan -ScanType CustomScan -ScanPath $setup.FullName -ErrorAction Stop
+            $detections = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { ($_.Resources -join ' ') -like "*$($setup.Name)*" })
+            if ($detections.Count -gt 0 -or -not (Test-Path $setup.FullName)) { throw 'Defender flagged the setup candidate; do not execute or publish it.' }
+            Write-Host 'Runner Defender scan completed; this is not independent security approval.'
+          } else {
+            Write-Warning 'Defender unavailable or inactive on runner. Candidate requires independent security review.'
+          }
       - name: Smoke-test installation and uninstallation
         shell: pwsh
         run: |
-          $setup = Get-Item installer-output/Download-Butler-Setup-0.9.1-x64.exe
+          $setup = Get-Item installer-output/Download-Butler-Setup-0.9.2-x64.exe
           $result = Start-Process -FilePath $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Setup failed: $($result.ExitCode)" }
           $app = Join-Path $env:LOCALAPPDATA 'Download Butler'
           $manifest = Join-Path $app 'host\com.downloadbutler.host.json'
-          $exe = Join-Path $app 'host\download_butler_host.exe'
+          $launcher = Join-Path $app 'host\download_butler_host.cmd'
+          $oldExe = Join-Path $app 'host\download_butler_host.exe'
+          if (Test-Path $oldExe) { throw 'Unexpected frozen helper executable' }
+          foreach ($name in @('download_butler_host.py','download_butler_host_v03.py')) {
+            $installed = Join-Path $app "host\$name"
+            if ((Get-FileHash $installed).Hash -ne (Get-FileHash "native-host\$name").Hash) { throw "Source file mismatch: $name" }
+          }
           $data = Get-Content -Raw $manifest | ConvertFrom-Json
-          if ($data.path -ne $exe -or -not (Test-Path $exe) -or $data.type -ne 'stdio' -or $data.name -ne 'com.downloadbutler.host' -or $data.allowed_origins -notcontains 'chrome-extension://dgapakllfejieilepaagdcidcjempiml/') { throw 'Native messaging manifest is invalid' }
+          if ($data.path -ne $launcher -or -not (Test-Path $launcher) -or $data.type -ne 'stdio' -or $data.name -ne 'com.downloadbutler.host' -or $data.allowed_origins -notcontains 'chrome-extension://dgapakllfejieilepaagdcidcjempiml/') { throw 'Native messaging manifest is invalid' }
           foreach ($browser in @('Google\Chrome','Microsoft\Edge')) {
             $key = Get-Item "HKCU:\Software\$browser\NativeMessagingHosts\com.downloadbutler.host"
             if ($key.GetValue('') -ne $manifest) { throw "Native registration failed for $browser" }
           }
           $extension = Get-Content -Raw (Join-Path $app 'extension\manifest.json') | ConvertFrom-Json
-          if ($extension.version -ne '0.9.1' -or -not (Test-Path (Join-Path $app 'extension\download-policy.js'))) { throw 'Extension files missing or wrong version' }
-          python -c "import json,struct,subprocess,os; p=json.dumps({'action':'status'}).encode(); r=subprocess.run([os.path.join(os.environ['LOCALAPPDATA'],'Download Butler','host','download_butler_host.exe')],input=struct.pack('@I',len(p))+p,capture_output=True,timeout=60,check=True); n=struct.unpack('@I',r.stdout[:4])[0]; assert n==len(r.stdout[4:]); assert json.loads(r.stdout[4:])['version']=='0.9.0'"
+          if ($extension.version -ne '0.9.2' -or -not (Test-Path (Join-Path $app 'extension\download-policy.js'))) { throw 'Extension files missing or wrong version' }
+          python installer/windows/test_installed_launcher.py
           if ($LASTEXITCODE -ne 0) { throw 'Installed helper failed native messaging smoke test' }
           $sentinel = Join-Path $app 'recovery-test.txt'
           Set-Content $sentinel 'preserve recovery state'
           $uninstaller = Get-ChildItem $app -Filter 'unins*.exe' | Select-Object -First 1
           $result = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
-          if ($result.ExitCode -ne 0 -or (Test-Path $exe) -or (Test-Path $manifest) -or (Test-Path (Join-Path $app 'extension\manifest.json')) -or -not (Test-Path $sentinel)) { throw 'Uninstall failed or removed recovery data' }
+          if ($result.ExitCode -ne 0 -or (Test-Path $launcher) -or (Test-Path (Join-Path $app 'host\download_butler_host.py')) -or (Test-Path $manifest) -or (Test-Path (Join-Path $app 'extension\manifest.json')) -or -not (Test-Path $sentinel)) { throw 'Uninstall failed or removed recovery data' }
           foreach ($browser in @('Google\Chrome','Microsoft\Edge')) {
             if (Test-Path "HKCU:\Software\$browser\NativeMessagingHosts\com.downloadbutler.host") { throw "Registry entry remains for $browser" }
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: Download-Butler-Setup-0.9.1-Windows-x64
-          path: installer-output/Download-Butler-Setup-0.9.1-x64.exe
+          name: Download-Butler-Setup-0.9.2-Windows-x64-review-candidate
+          path: |
+            installer-output/Download-Butler-Setup-0.9.2-x64.exe
+            installer-output/SHA256SUMS.txt
           if-no-files-found: error
